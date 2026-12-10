@@ -8,13 +8,19 @@ variable "object_message" {
   default = "Hello objsto!"
 }
 
+variable "object_content_type" {
+  type    = string
+  default = "application/json"
+}
+
 resource "objsto_bucket" "this" {
   bucket = var.bucket_name
 }
 
 resource "objsto_object" "this" {
-  bucket = objsto_bucket.this.bucket
-  key    = "hello.json"
+  bucket       = objsto_bucket.this.bucket
+  key          = "hello.json"
+  content_type = var.object_content_type
   content = jsonencode({
     message = var.object_message
   })

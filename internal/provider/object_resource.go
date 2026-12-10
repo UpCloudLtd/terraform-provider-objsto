@@ -33,12 +33,13 @@ type ObjectResource struct {
 
 // ObjectResourceModel describes the resource data model.
 type ObjectResourceModel struct {
-	Bucket    types.String `tfsdk:"bucket"`
-	Id        types.String `tfsdk:"id"`
-	Key       types.String `tfsdk:"key"`
-	Content   types.String `tfsdk:"content"`
-	URL       types.String `tfsdk:"url"`
-	VersionID types.String `tfsdk:"version_id"`
+	Bucket      types.String `tfsdk:"bucket"`
+	Id          types.String `tfsdk:"id"`
+	Key         types.String `tfsdk:"key"`
+	Content     types.String `tfsdk:"content"`
+	ContentType types.String `tfsdk:"content_type"`
+	URL         types.String `tfsdk:"url"`
+	VersionID   types.String `tfsdk:"version_id"`
 }
 
 func (r *ObjectResource) Metadata(ctx context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
@@ -76,6 +77,14 @@ func (r *ObjectResource) Schema(ctx context.Context, req resource.SchemaRequest,
 				Required:            true,
 				MarkdownDescription: "The content of the object.",
 			},
+			"content_type": schema.StringAttribute{
+				Optional:            true,
+				Computed:            true,
+				MarkdownDescription: "The MIME type of the object, sent as the `Content-Type` header when the object is uploaded and returned when it is downloaded. If not set, the object storage service decides the content type, usually `binary/octet-stream` or `application/octet-stream`.",
+				PlanModifiers: []planmodifier.String{
+					stringplanmodifier.UseStateForUnknown(),
+				},
+			},
 			"url": schema.StringAttribute{
 				Computed:            true,
 				MarkdownDescription: "The URL of the object.",
@@ -97,18 +106,39 @@ func (r *ObjectResource) Configure(ctx context.Context, req resource.ConfigureRe
 
 func (r *ObjectResource) put(ctx context.Context, data *ObjectResourceModel) (diags diag.Diagnostics) {
 	body := strings.NewReader(data.Content.ValueString())
+
+	var contentType *string
+	if !data.ContentType.IsUnknown() {
+		contentType = data.ContentType.ValueStringPointer()
+	}
+
 	output, err := r.client.PutObject(ctx, &s3.PutObjectInput{
-		Bucket: data.Bucket.ValueStringPointer(),
-		Key:    data.Key.ValueStringPointer(),
-		Body:   body,
+		Bucket:      data.Bucket.ValueStringPointer(),
+		Key:         data.Key.ValueStringPointer(),
+		Body:        body,
+		ContentType: contentType,
 	})
 	if err != nil {
 		diags.AddError("Unable to create object", err.Error())
+		return
 	}
 	if output.VersionId == nil {
 		data.VersionID = types.StringNull()
 	} else {
 		data.VersionID = types.StringValue(*output.VersionId)
+	}
+
+	if data.ContentType.IsUnknown() || data.ContentType.IsNull() {
+		// Content type was not configured: read the one the object storage service assigned.
+		head, err := r.client.HeadObject(ctx, &s3.HeadObjectInput{
+			Bucket: data.Bucket.ValueStringPointer(),
+			Key:    data.Key.ValueStringPointer(),
+		})
+		if err != nil {
+			diags.AddError("Unable to read object metadata", err.Error())
+			return
+		}
+		data.ContentType = types.StringPointerValue(head.ContentType)
 	}
 	return
 }
@@ -191,6 +221,7 @@ func (r *ObjectResource) Read(ctx context.Context, req resource.ReadRequest, res
 	}
 
 	data.Content = types.StringValue(buf.String())
+	data.ContentType = types.StringPointerValue(output.ContentType)
 	data.URL = types.StringValue(buildURL(*r.client.Options().BaseEndpoint, data.Bucket.ValueString(), data.Key.ValueString()))
 	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
 }

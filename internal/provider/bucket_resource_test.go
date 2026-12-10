@@ -60,6 +60,7 @@ func TestAccBucketResource_crud(t *testing.T) {
 				ConfigVariables: variables,
 				Check: resource.ComposeAggregateTestCheckFunc(
 					resource.TestCheckResourceAttr("objsto_bucket.this", "bucket", bucket_name),
+					resource.TestCheckResourceAttr("objsto_object.this", "content_type", "application/json"),
 				),
 			},
 			{
@@ -86,9 +87,13 @@ func TestAccBucketResource_crud(t *testing.T) {
 			{
 				ConfigFile: config.StaticFile("testdata/bucket_crud.tf"),
 				ConfigVariables: map[string]config.Variable{
-					"bucket_name":    config.StringVariable(bucket_name),
-					"object_message": config.StringVariable("Hello from last test step!"),
+					"bucket_name":         config.StringVariable(bucket_name),
+					"object_message":      config.StringVariable("Hello from last test step!"),
+					"object_content_type": config.StringVariable("text/plain"),
 				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("objsto_object.this", "content_type", "text/plain"),
+				),
 			},
 		},
 	})
