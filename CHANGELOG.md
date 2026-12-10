@@ -5,6 +5,10 @@ See updating [Changelog example here](https://keepachangelog.com/en/1.0.0/)
 
 ## [Unreleased]
 
+### Added
+
+- objsto_object: `content_type` attribute for setting the `Content-Type` of the object.
+
 ## [0.4.1]
 
 ### Fixed
