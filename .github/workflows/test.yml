@@ -48,7 +48,7 @@ jobs:
       matrix:
         target:
           - UpCloud
-          - Minio
+          - Silo
           - moto
           - RustFS
         cli:
@@ -90,20 +90,20 @@ jobs:
         run: go test -v -cover ./internal/provider/
         timeout-minutes: 10
         if: matrix.target == 'UpCloud'
-      - name: Test against Minio
+      - name: Test against Silo
         env:
           TF_ACC: "1"
-          TEST_TARGET: Minio
+          TEST_TARGET: Silo
           OBJSTO_ACCESS_KEY: access_key
           OBJSTO_SECRET_KEY: secret_key
           OBJSTO_ENDPOINT: http://localhost:9000
           OBJSTO_REGION: local-1
         run: |
-          docker run -d -e MINIO_ROOT_USER=access_key -e MINIO_ROOT_PASSWORD=secret_key -e MINIO_BROWSER=off -p 9000:9000 minio/minio:RELEASE.2024-11-07T00-52-20Z server /data
+          docker run -d -e MINIO_ROOT_USER=access_key -e MINIO_ROOT_PASSWORD=secret_key -e MINIO_BROWSER=off -p 9000:9000 pgsty/silo:RELEASE.2026-12-16T00-00-00Z server /data
           
           go test -v -cover ./internal/provider/
         timeout-minutes: 10
-        if: matrix.target == 'Minio'
+        if: matrix.target == 'Silo'
       - name: Test against moto
         env:
           TF_ACC: "1"

@@ -67,7 +67,7 @@ func testTargetIs(target ...string) bool {
 }
 
 func TestAccBucketCORSConfigurationResource(t *testing.T) {
-	if testTargetIs("Minio", "RustFS") {
+	if testTargetIs("Silo", "RustFS") {
 		t.Skipf("Skipping CORS configuration tests because target object storage is %s which does not support configuring CORS settings for buckets.", testTarget())
 	}
 
