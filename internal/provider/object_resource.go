@@ -133,17 +133,14 @@ func (useStateForUnknownUnlessContentChanges) PlanModifyString(ctx context.Conte
 }
 
 // put uploads the object. If contentTypeConfigured is false, the content type is not sent
-// and the one assigned by the object storage service is read back.
-func (r *ObjectResource) put(ctx context.Context, data *ObjectResourceModel, contentTypeConfigured bool) (diags diag.Diagnostics) {
+// and the one assigned by the object storage service is read back. The returned uploaded value tells
+// whether the object was uploaded, so that the caller can still save the state if the read back fails.
+func (r *ObjectResource) put(ctx context.Context, data *ObjectResourceModel, contentTypeConfigured bool) (uploaded bool, diags diag.Diagnostics) {
 	body := strings.NewReader(data.Content.ValueString())
 
 	var contentType *string
 	if contentTypeConfigured {
 		contentType = data.ContentType.ValueStringPointer()
-	}
-	if !contentTypeConfigured && data.ContentType.IsUnknown() {
-		// Resource state must be fully known, even if the upload or metadata read fails.
-		data.ContentType = types.StringNull()
 	}
 
 	output, err := r.client.PutObject(ctx, &s3.PutObjectInput{
@@ -156,6 +153,7 @@ func (r *ObjectResource) put(ctx context.Context, data *ObjectResourceModel, con
 		diags.AddError("Unable to create object", err.Error())
 		return
 	}
+	uploaded = true
 	if output.VersionId == nil {
 		data.VersionID = types.StringNull()
 	} else {
@@ -165,10 +163,13 @@ func (r *ObjectResource) put(ctx context.Context, data *ObjectResourceModel, con
 	if !contentTypeConfigured {
 		// Content type was not configured: read the one the object storage service assigned.
 		head, err := r.client.HeadObject(ctx, &s3.HeadObjectInput{
-			Bucket: data.Bucket.ValueStringPointer(),
-			Key:    data.Key.ValueStringPointer(),
+			Bucket:    data.Bucket.ValueStringPointer(),
+			Key:       data.Key.ValueStringPointer(),
+			VersionId: output.VersionId,
 		})
 		if err != nil {
+			// Resource state must be fully known, even if the metadata read fails.
+			data.ContentType = types.StringNull()
 			diags.AddError("Unable to read object metadata", err.Error())
 			return
 		}
@@ -195,8 +196,11 @@ func (r *ObjectResource) Create(ctx context.Context, req resource.CreateRequest,
 
 	data.Id = types.StringValue(fmt.Sprintf("%s/%s", data.Bucket.ValueString(), data.Key.ValueString()))
 	data.URL = types.StringValue(buildURL(*r.client.Options().BaseEndpoint, data.Bucket.ValueString(), data.Key.ValueString()))
-	resp.Diagnostics.Append(r.put(ctx, &data, !config.ContentType.IsNull())...)
-	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
+	uploaded, diags := r.put(ctx, &data, !config.ContentType.IsNull())
+	resp.Diagnostics.Append(diags...)
+	if uploaded {
+		resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
+	}
 }
 
 func parseId(data *ObjectResourceModel) (err error) {
@@ -270,8 +274,11 @@ func (r *ObjectResource) Update(ctx context.Context, req resource.UpdateRequest,
 		return
 	}
 
-	resp.Diagnostics.Append(r.put(ctx, &data, !config.ContentType.IsNull())...)
-	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
+	uploaded, diags := r.put(ctx, &data, !config.ContentType.IsNull())
+	resp.Diagnostics.Append(diags...)
+	if uploaded {
+		resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
+	}
 }
 
 func (r *ObjectResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
