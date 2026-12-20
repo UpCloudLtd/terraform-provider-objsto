@@ -18,8 +18,9 @@ resource "objsto_bucket" "example" {
 }
 
 resource "objsto_object" "example" {
-  bucket = objsto_bucket.example.bucket
-  key    = "hello.json"
+  bucket       = objsto_bucket.example.bucket
+  key          = "hello.json"
+  content_type = "application/json"
   content = jsonencode({
     message = "Hello objsto!"
   })
@@ -34,6 +35,10 @@ resource "objsto_object" "example" {
 - `bucket` (String) The name of the bucket where to store the object.
 - `content` (String) The content of the object.
 - `key` (String) The key of the object.
+
+### Optional Attributes
+
+- `content_type` (String) The MIME type of the object, sent as the `Content-Type` header when the object is uploaded and returned when it is downloaded. If not set, the object storage service decides the content type, usually `binary/octet-stream` or `application/octet-stream`.
 
 ### Read-Only
 

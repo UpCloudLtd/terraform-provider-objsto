@@ -33,12 +33,13 @@ type ObjectResource struct {
 
 // ObjectResourceModel describes the resource data model.
 type ObjectResourceModel struct {
-	Bucket    types.String `tfsdk:"bucket"`
-	Id        types.String `tfsdk:"id"`
-	Key       types.String `tfsdk:"key"`
-	Content   types.String `tfsdk:"content"`
-	URL       types.String `tfsdk:"url"`
-	VersionID types.String `tfsdk:"version_id"`
+	Bucket      types.String `tfsdk:"bucket"`
+	Id          types.String `tfsdk:"id"`
+	Key         types.String `tfsdk:"key"`
+	Content     types.String `tfsdk:"content"`
+	ContentType types.String `tfsdk:"content_type"`
+	URL         types.String `tfsdk:"url"`
+	VersionID   types.String `tfsdk:"version_id"`
 }
 
 func (r *ObjectResource) Metadata(ctx context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
@@ -76,6 +77,14 @@ func (r *ObjectResource) Schema(ctx context.Context, req resource.SchemaRequest,
 				Required:            true,
 				MarkdownDescription: "The content of the object.",
 			},
+			"content_type": schema.StringAttribute{
+				Optional:            true,
+				Computed:            true,
+				MarkdownDescription: "The MIME type of the object, sent as the `Content-Type` header when the object is uploaded and returned when it is downloaded. If not set, the object storage service decides the content type, usually `binary/octet-stream` or `application/octet-stream`.",
+				PlanModifiers: []planmodifier.String{
+					useStateForUnknownUnlessContentChanges{},
+				},
+			},
 			"url": schema.StringAttribute{
 				Computed:            true,
 				MarkdownDescription: "The URL of the object.",
@@ -95,20 +104,76 @@ func (r *ObjectResource) Configure(ctx context.Context, req resource.ConfigureRe
 	r.client, resp.Diagnostics = getClientFromProviderData(req.ProviderData)
 }
 
-func (r *ObjectResource) put(ctx context.Context, data *ObjectResourceModel) (diags diag.Diagnostics) {
+// useStateForUnknownUnlessContentChanges keeps the content type from state for an unconfigured
+// content_type, unless the content changes. In that case the object is uploaded again and the
+// object storage service assigns the content type, so the value is left unknown.
+type useStateForUnknownUnlessContentChanges struct{}
+
+func (useStateForUnknownUnlessContentChanges) Description(ctx context.Context) string {
+	return "Uses the prior state value for an unconfigured content type, unless the content changes."
+}
+
+func (m useStateForUnknownUnlessContentChanges) MarkdownDescription(ctx context.Context) string {
+	return m.Description(ctx)
+}
+
+func (useStateForUnknownUnlessContentChanges) PlanModifyString(ctx context.Context, req planmodifier.StringRequest, resp *planmodifier.StringResponse) {
+	if req.State.Raw.IsNull() || !req.ConfigValue.IsNull() || !req.PlanValue.IsUnknown() {
+		return
+	}
+
+	var stateContent, planContent types.String
+	resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("content"), &stateContent)...)
+	resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root("content"), &planContent)...)
+	if resp.Diagnostics.HasError() || !stateContent.Equal(planContent) {
+		return
+	}
+
+	resp.PlanValue = req.StateValue
+}
+
+// put uploads the object. If contentTypeConfigured is false, the content type is not sent
+// and the one assigned by the object storage service is read back. The returned uploaded value tells
+// whether the object was uploaded, so that the caller can still save the state if the read back fails.
+func (r *ObjectResource) put(ctx context.Context, data *ObjectResourceModel, contentTypeConfigured bool) (uploaded bool, diags diag.Diagnostics) {
 	body := strings.NewReader(data.Content.ValueString())
+
+	var contentType *string
+	if contentTypeConfigured {
+		contentType = data.ContentType.ValueStringPointer()
+	}
+
 	output, err := r.client.PutObject(ctx, &s3.PutObjectInput{
-		Bucket: data.Bucket.ValueStringPointer(),
-		Key:    data.Key.ValueStringPointer(),
-		Body:   body,
+		Bucket:      data.Bucket.ValueStringPointer(),
+		Key:         data.Key.ValueStringPointer(),
+		Body:        body,
+		ContentType: contentType,
 	})
 	if err != nil {
 		diags.AddError("Unable to create object", err.Error())
+		return
 	}
+	uploaded = true
 	if output.VersionId == nil {
 		data.VersionID = types.StringNull()
 	} else {
 		data.VersionID = types.StringValue(*output.VersionId)
+	}
+
+	if !contentTypeConfigured {
+		// Content type was not configured: read the one the object storage service assigned.
+		head, err := r.client.HeadObject(ctx, &s3.HeadObjectInput{
+			Bucket:    data.Bucket.ValueStringPointer(),
+			Key:       data.Key.ValueStringPointer(),
+			VersionId: output.VersionId,
+		})
+		if err != nil {
+			// Resource state must be fully known, even if the metadata read fails.
+			data.ContentType = types.StringNull()
+			diags.AddError("Unable to read object metadata", err.Error())
+			return
+		}
+		data.ContentType = types.StringPointerValue(head.ContentType)
 	}
 	return
 }
@@ -121,8 +186,9 @@ func buildURL(endpoint, bucket, key string) string {
 }
 
 func (r *ObjectResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
-	var data ObjectResourceModel
+	var data, config ObjectResourceModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &data)...)
+	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
 
 	if resp.Diagnostics.HasError() {
 		return
@@ -130,8 +196,11 @@ func (r *ObjectResource) Create(ctx context.Context, req resource.CreateRequest,
 
 	data.Id = types.StringValue(fmt.Sprintf("%s/%s", data.Bucket.ValueString(), data.Key.ValueString()))
 	data.URL = types.StringValue(buildURL(*r.client.Options().BaseEndpoint, data.Bucket.ValueString(), data.Key.ValueString()))
-	resp.Diagnostics.Append(r.put(ctx, &data)...)
-	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
+	uploaded, diags := r.put(ctx, &data, !config.ContentType.IsNull())
+	resp.Diagnostics.Append(diags...)
+	if uploaded {
+		resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
+	}
 }
 
 func parseId(data *ObjectResourceModel) (err error) {
@@ -191,20 +260,25 @@ func (r *ObjectResource) Read(ctx context.Context, req resource.ReadRequest, res
 	}
 
 	data.Content = types.StringValue(buf.String())
+	data.ContentType = types.StringPointerValue(output.ContentType)
 	data.URL = types.StringValue(buildURL(*r.client.Options().BaseEndpoint, data.Bucket.ValueString(), data.Key.ValueString()))
 	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
 }
 
 func (r *ObjectResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
-	var data ObjectResourceModel
+	var data, config ObjectResourceModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &data)...)
+	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
 
 	if resp.Diagnostics.HasError() {
 		return
 	}
 
-	resp.Diagnostics.Append(r.put(ctx, &data)...)
-	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
+	uploaded, diags := r.put(ctx, &data, !config.ContentType.IsNull())
+	resp.Diagnostics.Append(diags...)
+	if uploaded {
+		resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
+	}
 }
 
 func (r *ObjectResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
