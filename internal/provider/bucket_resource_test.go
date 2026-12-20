@@ -98,3 +98,64 @@ func TestAccBucketResource_crud(t *testing.T) {
 		},
 	})
 }
+
+func TestAccBucketResource_objectDefaultContentType(t *testing.T) {
+	bucket_name := withSuffix("object-content-type")
+	variables := func(message string, contentType config.Variable) map[string]config.Variable {
+		return map[string]config.Variable{
+			"bucket_name":    config.StringVariable(bucket_name),
+			"object_key":     config.StringVariable("hello"), // No file extension to guess the content type from.
+			"object_message": config.StringVariable(message),
+			// A nil variable is null, which omits the content type.
+			"object_content_type": contentType,
+		}
+	}
+	notJSON := resource.TestCheckResourceAttrWith("objsto_object.this", "content_type", func(value string) error {
+		if value == "application/json" {
+			return fmt.Errorf("expected content_type to be the service-assigned default, got %s", value)
+		}
+		return nil
+	})
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				ConfigFile:      config.StaticFile("testdata/bucket_crud.tf"),
+				ConfigVariables: variables("Hello objsto!", nil),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttrSet("objsto_object.this", "content_type"),
+					notJSON,
+				),
+			},
+			{
+				// Refresh and plan again to verify that the saved content type is consistent.
+				ConfigFile:      config.StaticFile("testdata/bucket_crud.tf"),
+				ConfigVariables: variables("Hello objsto!", nil),
+				PlanOnly:        true,
+			},
+			{
+				ConfigFile:      config.StaticFile("testdata/bucket_crud.tf"),
+				ConfigVariables: variables("Hello objsto!", config.StringVariable("application/json")),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("objsto_object.this", "content_type", "application/json"),
+				),
+			},
+			{
+				// Omitting the content type and changing the content uploads the object without content type.
+				ConfigFile:      config.StaticFile("testdata/bucket_crud.tf"),
+				ConfigVariables: variables("Hello again!", nil),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttrSet("objsto_object.this", "content_type"),
+					notJSON,
+				),
+			},
+			{
+				ConfigFile:      config.StaticFile("testdata/bucket_crud.tf"),
+				ConfigVariables: variables("Hello again!", nil),
+				PlanOnly:        true,
+			},
+		},
+	})
+}
